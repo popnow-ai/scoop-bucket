@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-schema:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Validate manifest against official Scoop JSON Schema and verify tarball SHA-256
+        run: |
+          python3 -m pip install --quiet jsonschema
+          python3 - <<'PY'
+          import hashlib, json, urllib.request
+          from jsonschema import validate
+
+          with open('bucket/popnow.json', encoding='utf-8') as f:
+              manifest = json.load(f)
+
+          schema_url = 'https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json'
+          with urllib.request.urlopen(schema_url, timeout=30) as resp:
+              schema = json.loads(resp.read().decode('utf-8'))
+
+          validate(instance=manifest, schema=schema)
+          print('Scoop JSON Schema validation: PASS')
+
+          with urllib.request.urlopen(manifest['url'], timeout=30) as resp:
+              digest = hashlib.sha256(resp.read()).hexdigest()
+          assert digest == manifest['hash'], f"SHA-256 mismatch: {digest} != {manifest['hash']}"
+          print(f"Tarball SHA-256 verified: {digest}")
+          PY
+
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Validate PowerShell manifest parsing and simulate Scoop install
+        shell: pwsh
+        run: |
+          $manifest = Get-Content -Path "bucket/popnow.json" -Raw | ConvertFrom-Json
+          if ($manifest.version -ne "0.4.0") { throw "Unexpected version: $($manifest.version)" }
+          $workDir = Join-Path $env:RUNNER_TEMP "scoop-popnow-test"
+          New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+          $tgz = Join-Path $workDir "cli.tgz"
+          Invoke-WebRequest -Uri $manifest.url -OutFile $tgz
+          $actualHash = (Get-FileHash -Path $tgz -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $manifest.hash) { throw "Hash mismatch: $actualHash" }
+          tar -xzf $tgz -C $workDir
+          $dir = Join-Path $workDir $manifest.extract_dir
+          foreach ($cmd in $manifest.installer.script) {
+            Invoke-Expression $cmd
+          }
+          $out = & (Join-Path $dir $manifest.bin) --version
+          Write-Host "popnow --version => $out"
+          if ($out -notmatch [regex]::Escape($manifest.version)) {
+            throw "Expected version $($manifest.version) in output: $out"
+          }
