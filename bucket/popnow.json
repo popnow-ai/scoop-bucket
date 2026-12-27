@@ -9,7 +9,7 @@
     "extract_dir": "package",
     "installer": {
         "script": [
-            "npm --prefix \"$dir\" install --omit=dev --no-audit --no-fund | Out-Null",
+            "Push-Location \"$dir\"; try { npm install --omit=dev --no-audit --no-fund | Out-Null } finally { Pop-Location }",
             "Set-Content -Path \"$dir\\popnow.cmd\" -Encoding Ascii -Value \"@echo off`r`nnode `\"%~dp0dist\\cli\\index.js`\" %*\""
         ]
     },
